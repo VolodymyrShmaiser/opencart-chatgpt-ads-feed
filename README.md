@@ -83,6 +83,12 @@ upload/catalog/model/extension/feed/oaiq_chatgpt_feed.php
 
 Uninstalling the extension removes its settings and events. Generated files stay in `chatgpt-feed/`, `image/cache/chatgpt-feed/` and `system/storage/oaiq_chatgpt_feed/`, and you can delete them by hand.
 
+## Author and services
+
+Made by [Site-Promo](https://site-promo.com/), a web studio. We build and maintain online stores on OpenCart and other platforms, set up ChatGPT Ads, Google Ads and analytics, and do custom extension development.
+
+Need a website built, maintained or improved? Contact us at **[site-promo.com](https://site-promo.com/)**.
+
 ## License
 
 [GPL-3.0](LICENSE), the same license as OpenCart.
