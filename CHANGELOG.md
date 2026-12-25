@@ -2,6 +2,17 @@
 
 This file follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format, and the project uses [Semantic Versioning](https://semver.org/).
 
+## [1.0.2] - 2026-12-25
+
+### Fixed
+- The feed is always built with the shop's default language, customer group and tax address, never those of the visitor whose page view started the build.
+- Target countries are validated as two-letter codes; `US CA` no longer becomes `USCA`. A new installation suggests the shop's own country.
+- Quotes inside JSON cells (`variant_dict`, `ads_metadata`) no longer break CSV/TSV rows.
+- `&` in text settings is no longer escaped again on every save.
+- **Rebuild now** rebuilds right away after a settings change, and says so when a recent feed was only published again.
+- A build step killed halfway no longer leaves duplicate rows.
+- Delta API updates skip products that the feed does not export.
+
 ## [1.0.1] - 2026-11-23
 
 ### Fixed

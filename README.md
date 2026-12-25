@@ -18,7 +18,7 @@ An OpenCart 3.0.x extension that publishes your catalog as a product feed in the
 - **Large catalogs.** The build is resumable and uses keyset pagination with 200 products per batch. It stops before the PHP time limit and continues in a new request, and memory use stays flat.
 - **WebP/GIF images** are converted once to JPEG (GD) and cached in `image/cache/chatgpt-feed/`, because OpenAI requires JPEG or PNG.
 - **Validator.** Rows with missing required fields, non-HTTPS links, unsupported images or zero prices are skipped and listed in the admin panel and the log.
-- **Delta API (optional).** Saving a product in admin pushes its price and availability to ChatGPT Ads right away.
+- **Delta API (optional).** Saving a product in admin pushes its regular price and availability to ChatGPT Ads right away. Sale prices are updated by the next feed rebuild.
 - Output format: CSV, TSV or JSONL.
 
 ## Requirements
@@ -33,7 +33,7 @@ An OpenCart 3.0.x extension that publishes your catalog as a product feed in the
 1. Download `oaiq_chatgpt_feed.ocmod.zip` from [Releases](../../releases), or build it with `python build.py`.
 2. Go to **Extensions → Installer** and upload the zip.
 3. Go to **Extensions → Extensions**, choose the type **Feeds**, find **ChatGPT Ads Product Feed** and click **Install**, then **Edit**.
-4. Set **Status** to Enabled. Set store country, target countries and currency (for example `UA` / `UA` / `UAH`), seller name, and the policy URLs (full `https://` links). Click **Save**.
+4. Set **Status** to Enabled. Set store country, target countries and currency (for example `US` / `US` / `USD`; the OpenAI spec currently lists US, CA and MX as target countries, ask OpenAI about others), seller name, and the policy URLs (full `https://` links). Click **Save**.
 5. Click **Rebuild now** and wait for *Done*.
 6. Copy **Hosted feed URL**. In ChatGPT Ads Manager, open your feed, click **⋯**, choose **Hosted URL** and paste it.
 

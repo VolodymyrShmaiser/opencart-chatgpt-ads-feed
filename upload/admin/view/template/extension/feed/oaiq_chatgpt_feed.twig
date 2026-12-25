@@ -34,7 +34,7 @@
           function step(first) {
             fetch(url + (first ? '&force=1' : ''), {credentials: 'omit'}).then(function (r) { return r.text().then(function (t) { try { return JSON.parse(t); } catch (e) { throw new Error('HTTP ' + r.status + ', not JSON: ' + (t.replace(/<[^>]+>/g, ' ').trim().slice(0, 300) || 'empty response (PHP fatal error or timeout, see error.log)')); } }); }).then(function (d) {
               if (d.done) { if (d.fresh) { out.textContent = 'Feed is fresh (' + d.generated + ').'; btn.disabled = false; return; }
-                out.textContent = 'Done: ' + d.written + ' items, ' + d.skipped + ' skipped, ' + d.seconds + ' s.';
+                out.textContent = d.reused ? 'The feed is less than 5 minutes old and the settings are the same: published again without a rebuild.' : 'Done: ' + d.written + ' items, ' + d.skipped + ' skipped, ' + d.seconds + ' s.';
                 render(d); btn.disabled = false; return; }
               if (d.error && !d.last_product_id) { out.textContent = d.error; }
               else { out.textContent = 'Building... ' + d.written + ' items so far (product_id ' + d.last_product_id + ')'; }
@@ -87,7 +87,7 @@
           {{ f.row('Seller name', '<input name="' ~ P ~ 'seller_name" class="form-control" value="' ~ seller_name|e ~ '">') }}
           {{ f.row('Default brand', '<input name="' ~ P ~ 'default_brand" class="form-control" value="' ~ default_brand|e ~ '">', 'Used when a product has no manufacturer. Empty = store name.') }}
           {{ f.row('Store country', '<input name="' ~ P ~ 'store_country" class="form-control" value="' ~ store_country|e ~ '">', 'ISO alpha-2, e.g. US') }}
-          {{ f.row('Target countries', '<input name="' ~ P ~ 'target_countries" class="form-control" value="' ~ target_countries|e ~ '">', 'Comma-separated ISO alpha-2. ChatGPT Ads currently serves US.') }}
+          {{ f.row('Target countries', '<input name="' ~ P ~ 'target_countries" class="form-control" value="' ~ target_countries|e ~ '">', 'Comma-separated ISO alpha-2, e.g. US,CA. Required by OpenAI for every product. The OpenAI spec currently lists US, CA and MX; ask OpenAI before using other countries.') }}
           {{ f.row('Currency', '<select name="' ~ P ~ 'currency" class="form-control"><option value="">Store default</option>' ~ cur_opts ~ '</select>') }}
           {{ f.row('Prices with tax', '<select name="' ~ P ~ 'with_tax" class="form-control"><option value="1"' ~ (with_tax ? ' selected' : '') ~ '>Yes</option><option value="0"' ~ (not with_tax ? ' selected' : '') ~ '>No</option></select>') }}
           {{ f.row('item_id source', '<select name="' ~ P ~ 'id_source" class="form-control">' ~ id_opts ~ '</select>', 'Must stay stable. Do not change it after the feed is live.') }}
@@ -126,7 +126,7 @@
           </div></div>
 
           <legend>Delta API (price / availability updates)</legend>
-          {{ f.row('Delta API', '<select name="' ~ P ~ 'delta_status" class="form-control"><option value="1"' ~ (delta_status ? ' selected' : '') ~ '>' ~ text_enabled ~ '</option><option value="0"' ~ (not delta_status ? ' selected' : '') ~ '>' ~ text_disabled ~ '</option></select>', 'When enabled, saving a product in admin sends its price and availability to ChatGPT Ads.') }}
+          {{ f.row('Delta API', '<select name="' ~ P ~ 'delta_status" class="form-control"><option value="1"' ~ (delta_status ? ' selected' : '') ~ '>' ~ text_enabled ~ '</option><option value="0"' ~ (not delta_status ? ' selected' : '') ~ '>' ~ text_disabled ~ '</option></select>', 'When enabled, saving a product in admin sends its regular price and availability to ChatGPT Ads. The Delta API has no sale price field: sale prices are updated by the next feed rebuild.') }}
           {{ f.row('Ads API key', '<input type="password" autocomplete="off" name="' ~ P ~ 'delta_api_key" class="form-control" placeholder="' ~ (delta_api_key_set ? 'saved, leave empty to keep' : '') ~ '" value="">', 'Ads Manager → ad account → Settings. Delta access must be enabled for the account.') }}
           {{ f.row('Feed ID', '<input name="' ~ P ~ 'delta_feed_id" class="form-control" value="' ~ delta_feed_id|e ~ '">', 'e.g. fd_123, shown on the feed in Ads Manager.') }}
           {{ f.row('Manual push', '<code>' ~ delta_url|e ~ '1,2,3</code>', 'Open with product IDs to push them now. Result is logged.') }}

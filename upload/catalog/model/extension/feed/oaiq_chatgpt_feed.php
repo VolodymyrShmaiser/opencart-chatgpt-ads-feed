@@ -17,6 +17,25 @@ class ModelExtensionFeedOaiqChatgptFeed extends Model {
 		return array_column($this->db->query($sql)->rows, 'product_id');
 	}
 
+	/** The given products that getProductIds() would return too. */
+	public function filterProductIds(array $ids, array $category_ids = array()) {
+		$out = array();
+		foreach ($ids as $id) {
+			if (in_array((int)$id, array_map('intval', $this->getProductIds((int)$id - 1, 1, $category_ids)), true)) {
+				$out[] = (int)$id;
+			}
+		}
+
+		return $out;
+	}
+
+	/** Saved default customer group of the store (the config value may hold the visitor's group). */
+	public function getDefaultCustomerGroupId() {
+		$q = $this->db->query("SELECT `value` FROM `" . DB_PREFIX . "setting` WHERE `key` = 'config_customer_group_id' AND store_id IN (0, " . (int)$this->config->get('config_store_id') . ") ORDER BY store_id DESC LIMIT 1");
+
+		return $q->num_rows ? (int)$q->row['value'] : 0;
+	}
+
 	public function getProducts(array $ids) {
 		if (!$ids) {
 			return array();

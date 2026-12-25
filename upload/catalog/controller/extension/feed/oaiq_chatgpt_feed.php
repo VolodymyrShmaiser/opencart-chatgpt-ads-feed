@@ -79,9 +79,11 @@ class ControllerExtensionFeedOaiqChatgptFeed extends Controller {
 
 		$file = $this->feedFile();
 		$ttl = max(1, (int)$this->cfg('cache_hours', 24)) * 3600;
-		$force = !empty($this->request->get['force']) && (!is_file($file) || filemtime($file) < time() - 300);
+		// New settings always need a rebuild, even when the file is only minutes old.
+		$changed = $this->settingsChanged();
+		$force = !empty($this->request->get['force']) && ($changed || !is_file($file) || filemtime($file) < time() - 300);
 
-		if (!$this->buildRunning() && is_file($file) && filemtime($file) > time() - $ttl && !$force) {
+		if (!$this->buildRunning() && is_file($file) && filemtime($file) > time() - $ttl && !$force && !$changed) {
 			$result = array('done' => true, 'fresh' => true, 'generated' => date('c', filemtime($file)));
 			if (!empty($this->request->get['force'])) {
 				// Fresh file but maybe never published (e.g. after an update): publish it now.
@@ -91,7 +93,7 @@ class ControllerExtensionFeedOaiqChatgptFeed extends Controller {
 				$stats['published'] = isset($pub['path']) ? $pub['path'] : null;
 				$stats['publish_error'] = isset($pub['error']) ? $pub['error'] : null;
 				file_put_contents($stats_file, json_encode($stats));
-				$result = array_merge($result, array('fresh' => false, 'written' => isset($stats['written']) ? $stats['written'] : 0, 'skipped' => isset($stats['skipped']) ? $stats['skipped'] : 0, 'seconds' => 0, 'generated' => isset($stats['generated']) ? $stats['generated'] : '', 'errors' => isset($stats['errors']) ? $stats['errors'] : array(), 'published' => $stats['published'], 'publish_error' => $stats['publish_error']));
+				$result = array_merge($result, array('fresh' => false, 'reused' => true, 'written' => isset($stats['written']) ? $stats['written'] : 0, 'skipped' => isset($stats['skipped']) ? $stats['skipped'] : 0, 'seconds' => 0, 'generated' => isset($stats['generated']) ? $stats['generated'] : '', 'errors' => isset($stats['errors']) ? $stats['errors'] : array(), 'published' => $stats['published'], 'publish_error' => $stats['publish_error']));
 			}
 		} else {
 			ignore_user_abort(true);
@@ -243,14 +245,19 @@ class ControllerExtensionFeedOaiqChatgptFeed extends Controller {
 
 		$this->load->model('extension/feed/oaiq_chatgpt_feed');
 		$this->load->model('tool/image');
+		$this->useStoreDefaults();
+
+		// Only products the feed itself exports: same status, store, date, category and exclusion rules.
+		$ids = array_diff($ids, $this->excludedIds());
+		$ids = $this->model_extension_feed_oaiq_chatgpt_feed->filterProductIds($ids, (array)$this->cfg('categories', array()));
 		$values = $this->model_extension_feed_oaiq_chatgpt_feed->getVariantValues($ids, $this->variantOptionIds());
 
 		$groups = array();
 		foreach ($this->model_extension_feed_oaiq_chatgpt_feed->getProducts($ids) as $p) {
-			if (!$p['status']) {
-				continue; // disabled products: let the next full upload drop them
-			}
 			foreach ($this->itemsFor($p, isset($values[$p['product_id']]) ? $values[$p['product_id']] : array()) as $item) {
+				if ($this->validate($item)) {
+					continue; // the feed skips this row too, so there is nothing to update
+				}
 				list($amount, $currency) = explode(' ', $item['price']);
 				$gid = $item['group_id'] ? $item['group_id'] : $item['item_id'];
 				$groups[$gid][] = array(
@@ -267,7 +274,7 @@ class ControllerExtensionFeedOaiqChatgptFeed extends Controller {
 			$products[] = array('id' => (string)$gid, 'variants' => $variants);
 		}
 		if (!$products) {
-			$this->response->setOutput(json_encode(array('error' => 'no products found')));
+			$this->response->setOutput(json_encode(array('skipped' => 'none of these products is exported to the feed')));
 			return;
 		}
 
@@ -303,6 +310,78 @@ class ControllerExtensionFeedOaiqChatgptFeed extends Controller {
 		$v = $this->config->get(self::P . $name);
 
 		return ($v === null || $v === '') ? $default : $v;
+	}
+
+	/** Text setting, HTML-decoded: OpenCart stores posted values and the shop name HTML-escaped. */
+	private function text($name, $default = null) {
+		$v = $this->cfg($name, $default);
+
+		return $v === null ? null : html_entity_decode((string)$v, ENT_QUOTES, 'UTF-8');
+	}
+
+	private function excludedIds() {
+		return array_map('intval', preg_split('/[\s,]+/', (string)$this->cfg('exclude_ids', ''), -1, PREG_SPLIT_NO_EMPTY));
+	}
+
+	/** Fingerprint of every setting that changes the feed content. */
+	private function settingsHash() {
+		$values = array();
+		foreach (array('format', 'seller_name', 'default_brand', 'store_country', 'target_countries', 'currency', 'with_tax', 'id_source', 'image_size',
+			'shipping_price', 'return_policy', 'return_days', 'privacy_url', 'tos_url', 'ads_eligible', 'categories', 'exclude_ids', 'stock_map', 'variant_options') as $name) {
+			$values[$name] = $this->cfg($name);
+		}
+
+		return md5((string)json_encode($values));
+	}
+
+	/** True when the last finished feed was built with other settings. */
+	private function settingsChanged() {
+		$file = $this->feedDir() . 'stats_' . (int)$this->config->get('config_store_id') . '.json';
+		$stats = is_file($file) ? json_decode(file_get_contents($file), true) : null;
+
+		return !isset($stats['settings']) || $stats['settings'] !== $this->settingsHash();
+	}
+
+	/**
+	 * The build can run inside a visitor's request. Use the shop's default language, customer group
+	 * and tax address instead of the visitor's. Returns the session language to restore afterwards.
+	 */
+	private function useStoreDefaults() {
+		$previous = isset($this->session->data['language']) ? $this->session->data['language'] : null;
+
+		$this->load->model('localisation/language');
+		$languages = $this->model_localisation_language->getLanguages();
+		$code = $this->config->get('config_language');
+		if (isset($languages[$code])) {
+			$this->config->set('config_language_id', $languages[$code]['language_id']);
+			$this->session->data['language'] = $code; // SEO URL modules may read it
+		}
+
+		// Startup overwrites this config value with the visitor's group, so read the saved one.
+		$group = $this->model_extension_feed_oaiq_chatgpt_feed->getDefaultCustomerGroupId();
+		if ($group) {
+			$this->config->set('config_customer_group_id', $group);
+		}
+
+		// After the group: tax rates are loaded per customer group.
+		$tax = new \Cart\Tax($this->registry);
+		$country = $this->config->get('config_country_id');
+		$zone = $this->config->get('config_zone_id');
+		if ($this->config->get('config_tax_default') == 'shipping') {
+			$tax->setShippingAddress($country, $zone);
+		} elseif ($this->config->get('config_tax_default') == 'payment') {
+			$tax->setPaymentAddress($country, $zone);
+		}
+		$tax->setStoreAddress($country, $zone);
+		$this->registry->set('tax', $tax);
+
+		return $previous;
+	}
+
+	private function restoreLanguage($previous) {
+		if ($previous !== null) {
+			$this->session->data['language'] = $previous;
+		}
 	}
 
 	private function feedDir() {
@@ -369,31 +448,42 @@ class ControllerExtensionFeedOaiqChatgptFeed extends Controller {
 		$this->load->model('extension/feed/oaiq_chatgpt_feed');
 		$this->load->model('tool/image');
 
+		$language = $this->useStoreDefaults();
+
 		$format = $this->format();
+		$settings = $this->settingsHash();
 		$file = $this->feedFile();
 		$tmp = $file . '.tmp';
 		$state_file = $this->statePath();
 		$state = (!$restart && $this->buildRunning()) ? json_decode(file_get_contents($state_file), true) : null;
 
-		if (!$state || !is_file($tmp) || (isset($state['format']) && $state['format'] != $format)) {
-			$state = array('format' => $format, 'last_id' => 0, 'written' => 0, 'skipped' => 0, 'seconds' => 0, 'started' => date('c'), 'errors' => array());
+		// Start over when there is nothing to resume or the settings changed during the build.
+		if (!$state || !isset($state['settings'], $state['bytes']) || $state['settings'] !== $settings || !is_file($tmp) || filesize($tmp) < $state['bytes']) {
+			$state = array('settings' => $settings, 'bytes' => 0, 'last_id' => 0, 'written' => 0, 'skipped' => 0, 'seconds' => 0, 'started' => date('c'), 'errors' => array());
 			$fh = fopen($tmp, 'w');
 			if ($fh && $format != 'jsonl') {
-				fputcsv($fh, $this->columns(), $format == 'tsv' ? "\t" : ',');
+				fwrite($fh, $this->csvLine($this->columns(), $format == 'tsv' ? "\t" : ','));
 			}
 		} else {
-			$fh = fopen($tmp, 'a');
+			// Drop rows written after the last saved position (the previous step was killed),
+			// otherwise the same products would be written twice.
+			$fh = fopen($tmp, 'r+');
+			if ($fh) {
+				ftruncate($fh, $state['bytes']);
+				fseek($fh, 0, SEEK_END);
+			}
 		}
 		if (!$fh) {
 			$this->log('Cannot write ' . $tmp);
 			flock($lock, LOCK_UN);
+			$this->restoreLanguage($language);
 			return array('done' => false, 'error' => 'cannot write feed file');
 		}
 
 		$cols = $this->columns();
 		$sep = $format == 'tsv' ? "\t" : ',';
 		$categories = (array)$this->cfg('categories', array());
-		$excluded = array_flip(array_map('intval', preg_split('/[\s,]+/', (string)$this->cfg('exclude_ids', ''), -1, PREG_SPLIT_NO_EMPTY)));
+		$excluded = array_flip($this->excludedIds());
 		$done = false;
 
 		while (microtime(true) - $t0 < $budget) {
@@ -440,7 +530,7 @@ class ControllerExtensionFeedOaiqChatgptFeed extends Controller {
 						foreach ($cols as $c) {
 							$row[] = $this->toCell(isset($item[$c]) ? $item[$c] : null);
 						}
-						fputcsv($fh, $row, $sep);
+						fwrite($fh, $this->csvLine($row, $sep));
 					}
 					$state['written']++;
 				}
@@ -448,6 +538,11 @@ class ControllerExtensionFeedOaiqChatgptFeed extends Controller {
 
 			unset($products, $variant_values);
 			$this->weight_units = array();
+
+			// Save the position after every batch, so a killed request loses one batch at most.
+			fflush($fh);
+			$state['bytes'] = ftell($fh);
+			file_put_contents($state_file, json_encode($state));
 			if ($out_of_time) {
 				break;
 			}
@@ -462,6 +557,7 @@ class ControllerExtensionFeedOaiqChatgptFeed extends Controller {
 			@unlink($state_file);
 			$stats = array(
 				'done'      => true,
+				'settings'  => $settings,
 				'generated' => date('c'),
 				'written'   => $state['written'],
 				'skipped'   => $state['skipped'],
@@ -480,6 +576,7 @@ class ControllerExtensionFeedOaiqChatgptFeed extends Controller {
 
 		flock($lock, LOCK_UN);
 		fclose($lock);
+		$this->restoreLanguage($language);
 
 		return $stats;
 	}
@@ -521,7 +618,7 @@ class ControllerExtensionFeedOaiqChatgptFeed extends Controller {
 			$desc = $title;
 		}
 
-		$brand = $p['manufacturer'] ? html_entity_decode($p['manufacturer'], ENT_QUOTES, 'UTF-8') : $this->cfg('default_brand', $this->config->get('config_name'));
+		$brand = $p['manufacturer'] ? html_entity_decode($p['manufacturer'], ENT_QUOTES, 'UTF-8') : $this->text('default_brand', $this->config->get('config_name'));
 
 		$gtin = '';
 		foreach (array('ean', 'upc', 'jan', 'isbn') as $f) {
@@ -562,7 +659,7 @@ class ControllerExtensionFeedOaiqChatgptFeed extends Controller {
 			'description'             => mb_substr($desc, 0, 5000),
 			'url'                     => str_replace('&amp;', '&', $this->url->link('product/product', 'product_id=' . $p['product_id'], true)),
 			'brand'                   => mb_substr($brand, 0, 70),
-			'seller_name'             => $this->cfg('seller_name', $this->config->get('config_name')),
+			'seller_name'             => $this->text('seller_name', $this->config->get('config_name')),
 			'seller_url'              => $base,
 			'image_url'               => $p['image'] ? $this->imageUrl($p['image'], $base) : '',
 			'additional_image_urls'   => $images,
@@ -579,11 +676,11 @@ class ControllerExtensionFeedOaiqChatgptFeed extends Controller {
 			'weight'                  => $weight,
 			'item_weight_unit'        => $weight_unit,
 			'shipping_price'          => $this->cfg('shipping_price') !== null ? number_format((float)$this->cfg('shipping_price'), 2, '.', '') . ' ' . $currency : null,
-			'return_policy'           => $this->cfg('return_policy'),
+			'return_policy'           => $this->text('return_policy'),
 			'accepts_returns'         => $return_days !== null ? true : null,
 			'return_deadline_in_days' => $return_days !== null ? (int)$return_days : null,
-			'seller_privacy_policy'   => $this->cfg('privacy_url'),
-			'seller_tos'              => $this->cfg('tos_url'),
+			'seller_privacy_policy'   => $this->text('privacy_url'),
+			'seller_tos'              => $this->text('tos_url'),
 			'is_eligible_search'      => true,
 			'is_eligible_checkout'    => false,
 			'is_ads_eligible'         => (bool)$this->cfg('ads_eligible', 1),
@@ -680,6 +777,8 @@ class ControllerExtensionFeedOaiqChatgptFeed extends Controller {
 		}
 		if (empty($i['target_countries'])) {
 			$problems[] = 'missing target_countries';
+		} elseif (preg_grep('/^[A-Z]{2}$/', $i['target_countries'], PREG_GREP_INVERT)) {
+			$problems[] = 'invalid target_countries ' . implode(',', $i['target_countries']);
 		}
 		foreach (array('url', 'image_url') as $f) {
 			if (!empty($i[$f]) && stripos($i[$f], 'https://') !== 0) {
@@ -797,6 +896,19 @@ class ControllerExtensionFeedOaiqChatgptFeed extends Controller {
 		$text = str_replace("\xC2\xA0", ' ', $text);
 
 		return trim(preg_replace('/\s+/u', ' ', $text));
+	}
+
+	/**
+	 * One CSV/TSV line. Not fputcsv(): its backslash escape leaves the quote in \" undoubled,
+	 * which breaks JSON cells, and it can only be turned off since PHP 7.4.
+	 */
+	private function csvLine(array $cells, $sep) {
+		foreach ($cells as $k => $v) {
+			$v = (string)$v;
+			$cells[$k] = strpbrk($v, "\"\r\n\t ,") !== false ? '"' . str_replace('"', '""', $v) . '"' : $v;
+		}
+
+		return implode($sep, $cells) . "\n";
 	}
 
 	private function toCell($v) {

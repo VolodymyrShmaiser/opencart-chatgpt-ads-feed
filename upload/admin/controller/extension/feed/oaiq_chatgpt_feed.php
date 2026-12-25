@@ -53,6 +53,18 @@ class ControllerExtensionFeedOaiqChatgptFeed extends Controller {
 			} else {
 				$data[$name] = $default;
 			}
+			// Stored and posted values are HTML-escaped by OpenCart; the template escapes them itself.
+			if (is_string($data[$name])) {
+				$data[$name] = html_entity_decode($data[$name], ENT_QUOTES, 'UTF-8');
+			}
+		}
+		// Not configured yet: suggest the shop's own country instead of US.
+		if ($this->config->get(self::P . 'store_country') === null && !isset($this->request->post[self::P . 'store_country'])) {
+			$this->load->model('localisation/country');
+			$country = $this->model_localisation_country->getCountry($this->config->get('config_country_id'));
+			if (!empty($country['iso_code_2'])) {
+				$data['store_country'] = $data['target_countries'] = $country['iso_code_2'];
+			}
 		}
 		if (!$data['key']) {
 			$data['key'] = bin2hex(random_bytes(16));
@@ -61,7 +73,7 @@ class ControllerExtensionFeedOaiqChatgptFeed extends Controller {
 		$data['delta_api_key_set'] = (bool)$this->config->get(self::P . 'delta_api_key');
 		$data['delta_api_key'] = '';
 		if (!$data['seller_name']) {
-			$data['seller_name'] = $this->config->get('config_name');
+			$data['seller_name'] = html_entity_decode((string)$this->config->get('config_name'), ENT_QUOTES, 'UTF-8');
 		}
 
 		$catalog = rtrim(HTTPS_CATALOG ? HTTPS_CATALOG : HTTP_CATALOG, '/') . '/';
@@ -161,7 +173,7 @@ class ControllerExtensionFeedOaiqChatgptFeed extends Controller {
 			} elseif (is_array($v)) {
 				$v = $default;
 			} else {
-				$v = trim((string)$v);
+				$v = trim(html_entity_decode((string)$v, ENT_QUOTES, 'UTF-8'));
 			}
 			$out[$k] = $v;
 		}
@@ -197,13 +209,18 @@ class ControllerExtensionFeedOaiqChatgptFeed extends Controller {
 		}
 		$out[$p . 'stock_map'] = $map;
 		$out[$p . 'store_country'] = preg_match('/^[A-Za-z]{2}$/', $out[$p . 'store_country']) ? strtoupper($out[$p . 'store_country']) : 'US';
-		$out[$p . 'target_countries'] = strtoupper(preg_replace('/[^A-Za-z,]/', '', $out[$p . 'target_countries']));
+		$out[$p . 'target_countries'] = implode(',', $this->countryCodes($out[$p . 'target_countries']));
 		$out[$p . 'delta_feed_id'] = preg_replace('/[^A-Za-z0-9_\-]/', '', $out[$p . 'delta_feed_id']);
 		$out[$p . 'exclude_ids'] = preg_replace('/[^0-9,\s]/', '', $out[$p . 'exclude_ids']);
 		$out[$p . 'shipping_price'] = $out[$p . 'shipping_price'] === '' ? '' : (string)(float)str_replace(',', '.', $out[$p . 'shipping_price']);
 		$out[$p . 'return_days'] = $out[$p . 'return_days'] === '' ? '' : (string)max(0, (int)$out[$p . 'return_days']);
 
 		return $out;
+	}
+
+	/** "us, CA mx" → array('US', 'CA', 'MX'). */
+	private function countryCodes($v) {
+		return array_values(array_unique(preg_split('/[\s,;]+/', strtoupper((string)$v), -1, PREG_SPLIT_NO_EMPTY)));
 	}
 
 	protected function validate() {
@@ -216,6 +233,10 @@ class ControllerExtensionFeedOaiqChatgptFeed extends Controller {
 			if ($v !== '' && !preg_match('#^https://[^\s/]+\.[^\s]+$#i', $v)) {
 				$this->error['warning'] = sprintf($this->language->get('error_https'), $f);
 			}
+		}
+		$countries = isset($p[self::P . 'target_countries']) ? $this->countryCodes($p[self::P . 'target_countries']) : array();
+		if (preg_grep('/^[A-Z]{2}$/', $countries, PREG_GREP_INVERT)) {
+			$this->error['warning'] = $this->language->get('error_countries');
 		}
 		if (empty($p[self::P . 'seller_name'])) {
 			$this->error['warning'] = $this->language->get('error_seller');
